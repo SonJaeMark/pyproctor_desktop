@@ -2,11 +2,14 @@ import tkinter as tk
 from tkinter import ttk
 
 from app.api.client import ApiClient
-from app.config import ALLOWED_ROLES, APP_NAME
+from app.config import APP_NAME
 
+from .admin_view import AdminView
 from .async_utils import run_async
-from .dashboard import DashboardFrame
+from .instructor_view import InstructorView
 from .login import LoginFrame
+
+VIEWS = {"ADMIN": AdminView, "INSTRUCTOR": InstructorView}
 
 
 class App(tk.Tk):
@@ -35,12 +38,13 @@ class App(tk.Tk):
             self.on_login_success(user)
 
     def on_login_success(self, user: dict):
-        if user.get("role") not in ALLOWED_ROLES:
-            # The server enforces permissions; this just keeps students out of the wrong app.
+        view = VIEWS.get(user.get("role"))
+        if view is None:
+            # Students (or unknown roles) don't belong in this app.
             run_async(self, self.client.logout, lambda _r: None)
             self.show_login("This app is for instructors and admins. Students: use the web portal.")
             return
-        self._swap(DashboardFrame(self, self, user))
+        self._swap(view(self, self, user))
 
     def sign_out(self):
         done = lambda _r: self.show_login("Signed out.")  # noqa: E731
