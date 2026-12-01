@@ -1,0 +1,36 @@
+name: build-windows
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install + test
+        run: |
+          python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-build.txt
+          python -m pytest
+
+      - name: Build app + installer
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { $v = "0.0.0" }
+          choco install innosetup -y --no-progress
+          ./scripts/build_windows.ps1 -Version $v
+
+      # TODO (recommended): sign dist\PyProctor\PyProctor.exe and the installer here
+      # (Authenticode certificate, Azure Trusted Signing, or SignPath) before publishing.
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PyProctor-Setup
+          path: dist-installer/*.exe
