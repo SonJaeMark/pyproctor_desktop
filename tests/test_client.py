@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -77,3 +79,49 @@ def test_network_failure_becomes_api_error():
 
     with pytest.raises(ApiError):
         make_client(handler).login("a@x.com", "pw")
+
+
+def _admin_handler(extra):
+    def handler(request):
+        path = request.url.path
+        if path == "/api/v1/auth/login":
+            return httpx.Response(200, json={"accessToken": "a1", "refreshToken": "r1"})
+        if path == "/api/v1/auth/me":
+            return httpx.Response(200, json={"role": "ADMIN"})
+        return extra(request)
+
+    return handler
+
+
+def test_register_user_posts_payload_with_admin_bearer():
+    seen = {}
+
+    def extra(request):
+        seen["auth"] = request.headers["authorization"]
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(201, json={"userId": "usr_1", "fullName": "Juan Dela Cruz"})
+
+    client = make_client(_admin_handler(extra))
+    client.login("admin@ntc.edu.ph", "pw")
+    out = client.register_user({"role": "INSTRUCTOR", "email": "j@ntc.edu.ph"})
+    assert out["userId"] == "usr_1"
+    assert seen["auth"] == "Bearer a1"
+    assert seen["body"]["role"] == "INSTRUCTOR"
+
+
+def test_set_exam_status_and_list_wrapping():
+    seen = {}
+
+    def extra(request):
+        if request.method == "PATCH":
+            seen["path"] = request.url.path
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"examId": "exm_1", "status": "APPROVED"})
+        return httpx.Response(200, json={"results": [{"examId": "exm_1"}]})
+
+    client = make_client(_admin_handler(extra))
+    client.login("admin@ntc.edu.ph", "pw")
+    client.set_exam_status("exm_1", "APPROVED")
+    assert seen["path"] == "/api/v1/exams/exm_1/status"
+    assert seen["body"] == {"status": "APPROVED"}
+    assert client.list_exams_for_review() == [{"examId": "exm_1"}]

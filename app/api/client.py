@@ -1,4 +1,5 @@
 """Thin client for the PyProctor API gateway. Never talks to the microservices directly."""
+
 import threading
 
 import httpx
@@ -7,6 +8,15 @@ from app.config import REQUEST_TIMEOUT
 from app.security.token_store import TokenStore
 
 from .errors import ApiError, SessionExpired
+
+
+def _as_list(data) -> list:
+    """Accept either [...] or {"results": [...]} / {"users": [...]} from the server."""
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return data.get("results") or data.get("users") or data.get("exams") or []
+    return []
 
 
 class ApiClient:
@@ -63,6 +73,27 @@ class ApiClient:
 
     def add_question(self, exam_id: str, payload: dict) -> dict:
         return self._call("POST", f"/api/v1/exams/{exam_id}/questions", json=payload)
+
+        # ------------------------------------------------------------ admin
+
+    def register_user(self, payload: dict) -> dict:
+        """Documented: POST /api/v1/auth/register with an ADMIN bearer token."""
+        return self._call("POST", "/api/v1/auth/register", json=payload)
+
+    # NOTE: the two endpoints below are NOT in the PDF yet. Confirm with the Auth owner.
+    def list_users(self) -> list:
+        return _as_list(self._call("GET", "/api/v1/auth/users"))
+
+    def set_user_active(self, user_id: str, active: bool) -> dict:
+        return self._call("PATCH", f"/api/v1/auth/users/{user_id}", json={"isActive": active})
+
+    # NOTE: not in the PDF yet. Confirm with the Exam owner.
+    def list_exams_for_review(self) -> list:
+        return _as_list(self._call("GET", "/api/v1/exams"))
+
+    def set_exam_status(self, exam_id: str, status: str) -> dict:
+        # status: PENDING | APPROVED | REJECTED | REVISED
+        return self._call("PATCH", f"/api/v1/exams/{exam_id}/status", json={"status": status})
 
     # ------------------------------------------------------------ internals
     def _call(self, method: str, path: str, auth: bool = True, **kwargs):
