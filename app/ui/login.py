@@ -28,9 +28,9 @@ class LoginFrame(ttk.Frame):
         ttk.Checkbutton(box, text="Keep me signed in on this PC", variable=self.remember).pack(
             anchor="w", pady=(0, 12)
         )
-        self.button = ttk.Button(box, text="Sign in", command=self.submit)
+        self.button = ttk.Button(box, text="Sign in", style="Accent.TButton", command=self.submit)
         self.button.pack(fill="x")
-        ttk.Label(box, textvariable=self.status, foreground="#b91c1c", wraplength=280).pack(pady=10)
+        ttk.Label(box, textvariable=self.status, style="Error.TLabel", wraplength=280).pack(pady=10)
 
         password_entry.bind("<Return>", lambda _e: self.submit())
         email_entry.bind("<Return>", lambda _e: password_entry.focus())
