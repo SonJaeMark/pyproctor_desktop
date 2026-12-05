@@ -7,6 +7,7 @@ from app.exam_forms import DATE_FORMAT, exam_payload, question_payload
 
 from . import theme
 from .async_utils import run_async
+from .my_exams import MyExamsWindow
 
 EXAM_FIELDS = [
     ("title", "Title"),
@@ -64,6 +65,7 @@ class InstructorView(ttk.Frame):
         self.user = user
         self.exam_id: str | None = None
         self.order = 1
+        self.item_limit = 0
         self.correct: int | None = None
         self.rows: list[ChoiceRow] = []
 
@@ -73,9 +75,15 @@ class InstructorView(ttk.Frame):
             side="left"
         )
         ttk.Button(header, text="Sign out", command=app.sign_out).pack(side="right")
+        ttk.Button(header, text="My Exams", command=self.open_my_exams).pack(
+            side="right", padx=8
+        )
 
         self._build_scroll_area()
         self._build_exam_form()
+
+    def open_my_exams(self):
+        MyExamsWindow(self, self.app, self.user)
 
     # ------------------------------------------------------------ layout
     def _build_scroll_area(self):
@@ -156,6 +164,7 @@ class InstructorView(ttk.Frame):
         except ValueError as exc:
             self.exam_status.set(str(exc))
             return
+        self.pending_limit = payload["item"]
         self.exam_button.state(["disabled"])
         self.exam_status.set("Creating exam… the server may take a moment to wake up.")
         run_async(
@@ -173,12 +182,15 @@ class InstructorView(ttk.Frame):
             return
         self.exam_id = exam_id
         self.order = 1
+        self.item_limit = self.pending_limit
         self.exam_status.set(f"Exam created (ID: {exam_id}). Add questions below.")
         if not self.rows:
             self._build_question_form()
         else:
             self._clear_question()
             self.question_status.set("")
+        self.question_button.state(["!disabled"])
+        self.question_status.set(f"Question 1 of {self.item_limit}.")
         self.exam_button.state(["!disabled"])
         self.update_idletasks()
         self.canvas.yview_moveto(1.0)
@@ -220,6 +232,9 @@ class InstructorView(ttk.Frame):
             self.add_choice()
 
     def save_question(self):
+        if self.order > self.item_limit:
+            self._exam_full()
+            return
         try:
             payload = question_payload(
                 self.question.get(), [r.text.get() for r in self.rows], self.correct, self.order
@@ -239,11 +254,20 @@ class InstructorView(ttk.Frame):
         )
 
     def _question_saved(self, _data):
-        self.question_status.set(f"Question {self.order} saved.")
+        self.question_status.set(f"Question {self.order} of {self.item_limit} saved.")
         self.order += 1
         self._clear_question()
-        self.question_button.state(["!disabled"])
         self.exam_button.state(["!disabled"])
+        if self.order > self.item_limit:
+            self._exam_full()
+        else:
+            self.question_button.state(["!disabled"])
+
+    def _exam_full(self):
+        self.question_button.state(["disabled"])
+        self.question_status.set(
+            f"All {self.item_limit} questions are saved. This exam is complete."
+        )
 
     def _question_failed(self, exc):
         self.exam_button.state(["!disabled"])
