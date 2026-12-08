@@ -26,6 +26,13 @@ EXAM_FIELDS = [
 ]
 
 
+QUESTION_TYPES = {
+    "Multiple choice": "MULTIPLE_CHOICE",
+    "True or false": "TRUE_FALSE",
+    "Identification": "IDENTIFICATION",
+}
+
+
 class ChoiceRow(tk.Frame):
     """Google Forms style option: a circle to click, then the choice text."""
 
@@ -43,7 +50,8 @@ class ChoiceRow(tk.Frame):
             background=theme.CARD, foreground=theme.MUTED,
         )
         self.label.pack(side="left", padx=(6, 4))
-        ttk.Entry(self, textvariable=self.text).pack(side="left", fill="x", expand=True)
+        self.entry = ttk.Entry(self, textvariable=self.text)
+        self.entry.pack(side="left", fill="x", expand=True)
         for widget in (self, self.circle, self.label):
             widget.bind("<Button-1>", lambda _e: on_select())
         self.circle.bind("<space>", lambda _e: on_select())
@@ -64,8 +72,11 @@ class InstructorView(ttk.Frame):
         self.app = app
         self.user = user
         self.exam_id: str | None = None
-        self.order = 1
         self.item_limit = 0
+        self.drafts: list = []
+        self.position = 0
+        self.sent = 0
+        self.form_ready = False
         self.correct: int | None = None
         self.rows: list[ChoiceRow] = []
 
@@ -181,35 +192,50 @@ class InstructorView(ttk.Frame):
             self.exam_button.state(["!disabled"])
             return
         self.exam_id = exam_id
-        self.order = 1
         self.item_limit = self.pending_limit
+        self.drafts = [None] * self.item_limit
+        self.sent = 0
         self.exam_status.set(f"Exam created (ID: {exam_id}). Add questions below.")
-        if not self.rows:
+        if not self.form_ready:
             self._build_question_form()
-        else:
-            self._clear_question()
-            self.question_status.set("")
-        self.question_button.state(["!disabled"])
-        self.question_status.set(f"Question 1 of {self.item_limit}.")
+        self._load(0)
         self.exam_button.state(["!disabled"])
         self.update_idletasks()
         self.canvas.yview_moveto(1.0)
 
     # ------------------------------------------------------------ questions
     def _build_question_form(self):
-        card = self._card("Add a Multiple Choice Question")
+        card = self._card("Add a Question")
+        ttk.Label(card, text="Question type", style="Muted.Card.TLabel").pack(anchor="w")
+        self.question_type = tk.StringVar(value="Multiple choice")
+        picker = ttk.Combobox(
+            card, textvariable=self.question_type, values=list(QUESTION_TYPES), state="readonly"
+        )
+        picker.pack(anchor="w", pady=(0, 10))
+        picker.bind("<<ComboboxSelected>>", lambda _e: self._build_answers())
         self.question = tk.StringVar()
         self._field(card, "Question", self.question)
-        ttk.Label(
-            card, text="Click the circle beside the correct answer.", style="Muted.Card.TLabel"
-        ).pack(anchor="w", pady=(0, 6))
+        self.hint = tk.StringVar()
+        ttk.Label(card, textvariable=self.hint, style="Muted.Card.TLabel").pack(
+            anchor="w", pady=(0, 6)
+        )
         self.choice_box = ttk.Frame(card, style="Card.TFrame")
         self.choice_box.pack(fill="x")
-        ttk.Button(card, text="+ Add option", command=self.add_choice).pack(anchor="w", pady=6)
-        self.question_button, self.question_status = self._footer(
-            card, "Save question", self.save_question
+        self.add_button = ttk.Button(card, text="+ Add option", command=self.add_choice)
+        self.add_button.pack(anchor="w", pady=6)
+        nav = ttk.Frame(card, style="Card.TFrame")
+        nav.pack(fill="x", pady=(12, 4))
+        self.back_button = ttk.Button(nav, text="← Back", command=self.go_back)
+        self.back_button.pack(side="left")
+        self.question_button = ttk.Button(
+            nav, text="Next question", style="Accent.TButton", command=self.next_question
         )
-        self._clear_question()
+        self.question_button.pack(side="right")
+        self.question_status = tk.StringVar()
+        ttk.Label(
+            card, textvariable=self.question_status, style="Muted.Card.TLabel", wraplength=600
+        ).pack(anchor="w")
+        self.form_ready = True
 
     def add_choice(self):
         index = len(self.rows)
@@ -224,54 +250,131 @@ class InstructorView(ttk.Frame):
 
     def _clear_question(self):
         self.question.set("")
-        self.correct = None
-        for row in self.rows:
-            row.destroy()
-        self.rows = []
-        for _ in range(4):
-            self.add_choice()
+        self._build_answers()
 
-    def save_question(self):
-        if self.order > self.item_limit:
-            self._exam_full()
+    def _build_answers(self):
+        """Show the answer inputs that fit the chosen question type."""
+        kind = QUESTION_TYPES[self.question_type.get()]
+        self.correct = None
+        self.rows = []
+        for child in self.choice_box.winfo_children():
+            child.destroy()
+        self.answer = tk.StringVar()
+        if kind == "IDENTIFICATION":
+            self.hint.set("Type the correct answer.")
+            ttk.Entry(self.choice_box, textvariable=self.answer).pack(fill="x")
+        else:
+            self.hint.set("Click the circle beside the correct answer.")
+            for _ in range(2 if kind == "TRUE_FALSE" else 4):
+                self.add_choice()
+        if kind == "TRUE_FALSE":
+            for row, text in zip(self.rows, ("True", "False")):
+                row.text.set(text)
+                row.entry.state(["readonly"])
+        self.add_button.state(["!disabled" if kind == "MULTIPLE_CHOICE" else "disabled"])
+
+    # Questions stay in this app until "Submit exam", so Back can fix any of them.
+    def _read_form(self) -> dict:
+        return {
+            "kind": QUESTION_TYPES[self.question_type.get()],
+            "text": self.question.get(),
+            "choices": [r.text.get() for r in self.rows],
+            "correct": self.correct,
+            "answer": self.answer.get(),
+        }
+
+    @staticmethod
+    def _payload(draft: dict, order: int) -> dict:
+        if draft["kind"] == "IDENTIFICATION":
+            choices, correct = [draft["answer"]], 0
+        else:
+            choices, correct = draft["choices"], draft["correct"]
+        return question_payload(draft["text"], choices, correct, order, draft["kind"])
+
+    def _load(self, position: int):
+        """Show question number `position` (0-based), filled in if it was typed before."""
+        self.position = position
+        draft = self.drafts[position]
+        self.question.set(draft["text"] if draft else "")
+        names = {kind: name for name, kind in QUESTION_TYPES.items()}
+        self.question_type.set(names[draft["kind"]] if draft else "Multiple choice")
+        self._build_answers()
+        if draft:
+            if draft["kind"] == "IDENTIFICATION":
+                self.answer.set(draft["answer"])
+            else:
+                if draft["kind"] == "MULTIPLE_CHOICE":
+                    while len(self.rows) < len(draft["choices"]):
+                        self.add_choice()
+                    for row, text in zip(self.rows, draft["choices"]):
+                        row.text.set(text)
+                if draft["correct"] is not None:
+                    self.select(draft["correct"])
+        last = position == self.item_limit - 1
+        self.question_button.configure(text="Submit exam" if last else "Next question")
+        self.question_button.state(["!disabled"])
+        self.back_button.state(["disabled" if position == 0 or self.sent else "!disabled"])
+        self.question_status.set(f"Question {position + 1} of {self.item_limit}.")
+
+    def go_back(self):
+        if self.position == 0:
             return
+        self.drafts[self.position] = self._read_form()  # keep what was typed
+        self._load(self.position - 1)
+
+    def next_question(self):
+        draft = self._read_form()
         try:
-            payload = question_payload(
-                self.question.get(), [r.text.get() for r in self.rows], self.correct, self.order
-            )
+            self._payload(draft, self.position + 1)
         except ValueError as exc:
             self.question_status.set(str(exc))
             return
-        exam_id = self.exam_id
-        self.question_button.state(["disabled"])
-        self.exam_button.state(["disabled"])  # don't switch exams mid-save
-        self.question_status.set("Saving…")
-        run_async(
-            self,
-            lambda: self.app.client.add_question(exam_id, payload),
-            self._question_saved,
-            self._question_failed,
-        )
-
-    def _question_saved(self, _data):
-        self.question_status.set(f"Question {self.order} of {self.item_limit} saved.")
-        self.order += 1
-        self._clear_question()
-        self.exam_button.state(["!disabled"])
-        if self.order > self.item_limit:
-            self._exam_full()
+        self.drafts[self.position] = draft
+        if self.position < self.item_limit - 1:
+            self._load(self.position + 1)
         else:
-            self.question_button.state(["!disabled"])
+            self.submit_exam()
 
-    def _exam_full(self):
+    def submit_exam(self):
+        payloads = []
+        for number, draft in enumerate(self.drafts, 1):
+            try:
+                if draft is None:
+                    raise ValueError("This question is empty.")
+                payloads.append(self._payload(draft, number))
+            except ValueError as exc:
+                self._load(number - 1)
+                self.question_status.set(f"Question {number}: {exc}")
+                return
+        exam_id = self.exam_id
+
+        def send():  # resumes after the last question that was sent, so no duplicates
+            for index in range(self.sent, len(payloads)):
+                self.app.client.add_question(exam_id, payloads[index])
+                self.sent = index + 1
+
         self.question_button.state(["disabled"])
-        self.question_status.set(
-            f"All {self.item_limit} questions are saved. This exam is complete."
-        )
+        self.back_button.state(["disabled"])
+        self.exam_button.state(["disabled"])
+        self.question_status.set("Submitting the questions…")
+        run_async(self, send, self._all_sent, self._submit_failed)
 
-    def _question_failed(self, exc):
+    def _all_sent(self, _result):
         self.exam_button.state(["!disabled"])
-        self._failed(exc, self.question_button, self.question_status)
+        self.question_status.set(f"Done. All {self.item_limit} questions were sent to the exam.")
+
+    def _submit_failed(self, exc):
+        if isinstance(exc, SessionExpired):
+            self.app.show_login(exc.message)
+            return
+        self.exam_button.state(["!disabled"])
+        self.question_button.state(["!disabled"])
+        self.back_button.state(["disabled" if self.sent else "!disabled"])
+        message = exc.message if isinstance(exc, ApiError) else "Unexpected error."
+        self.question_status.set(
+            f"{message} {self.sent} of {self.item_limit} questions were sent. "
+            "Press Submit exam to continue."
+        )
 
     def _failed(self, exc, button, status):
         if isinstance(exc, SessionExpired):

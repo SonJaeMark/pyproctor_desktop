@@ -59,17 +59,34 @@ def exam_payload(form: dict[str, str], instructor_id: str) -> dict:
     }
 
 
-def question_payload(text: str, choices: list[str], correct: int | None, order: int) -> dict:
+def question_payload(
+    text: str,
+    choices: list[str],
+    correct: int | None,
+    order: int,
+    question_type: str = "MULTIPLE_CHOICE",
+) -> dict:
     """`correct` is the index of the tapped choice. Blank choice rows are ignored."""
     text = _required(text, "Question")
     filled = [(i, c.strip()) for i, c in enumerate(choices) if c.strip()]
-    if len(filled) < 2:
+    if question_type == "IDENTIFICATION":
+        if not filled:
+            raise ValueError("Type the correct answer.")
+    elif len(filled) < 2:
         raise ValueError("Enter at least two choices.")
     if correct not in [i for i, _ in filled]:
         raise ValueError("Click the circle beside the correct answer.")
+    if question_type == "IDENTIFICATION":
+        # The server rejects choices here; the answer goes in its own field.
+        return {
+            "questionText": text,
+            "questionType": question_type,
+            "orderNumber": order,
+            "correctAnswer": filled[0][1],
+        }
     return {
         "questionText": text,
-        "questionType": "MULTIPLE_CHOICE",
+        "questionType": question_type,
         "orderNumber": order,
         "choices": [
             {"choiceId": f"chc_{uuid.uuid4().hex[:8]}", "choiceText": c, "isCorrect": i == correct}
