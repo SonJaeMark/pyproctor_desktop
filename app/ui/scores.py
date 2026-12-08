@@ -1,4 +1,4 @@
-"""Window showing the students' scores for one exam (Results Service)."""
+"""Window showing the students' scores for one exam (Exam Service v2 results)."""
 import json
 import tkinter as tk
 from datetime import datetime
@@ -43,6 +43,7 @@ def summary_text(analytics: dict, count: int) -> str:
     for label, keys in (
         ("Passed", ("passed_count", "passedCount")),
         ("Failed", ("failed_count", "failedCount")),
+        ("Needs review", ("pending_review_count", "pendingReviewCount")),
         ("Average", ("average_score", "averageScore")),
         ("Highest", ("highest_score", "highestScore")),
         ("Lowest", ("lowest_score", "lowestScore")),
@@ -58,22 +59,27 @@ def summary_text(analytics: dict, count: int) -> str:
 
 def result_row(result: dict) -> tuple:
     percentage = pick(result, "percentage", default=None)
+    score = pick(result, "score", default=None)
+    total = pick(result, "totalPoints", "total_points", default=None)
+    if score is None:
+        shown = ""  # not graded yet
+    else:
+        shown = f"{score}/{total}" if total is not None else str(score)
     return (
-        pick(result, "student_name", "studentName") or pick(result, "student_id", "studentId"),
-        pick(result, "program"),
-        pick(result, "year_level", "yearLevel"),
-        pick(result, "score"),
+        pick(result, "studentName", "student_name")
+        or pick(result, "studentId", "student_id"),
+        shown,
         f"{float(percentage):.1f}%" if percentage is not None else "",
-        pick(result, "status"),
-        minutes(pick(result, "time_accumulated_seconds", "timeAccumulatedSeconds", default=None)),
-        when(pick(result, "submitted_at", "submittedAt", default=None)),
+        pick(result, "result", "status") or pick(result, "gradingStatus", "grading_status"),
+        minutes(pick(result, "timeUsedSeconds", "time_used_seconds", "timeAccumulatedSeconds",
+                     "time_accumulated_seconds", default=None)),
+        when(pick(result, "submittedAt", "submitted_at", default=None)),
     )
 
 
 COLUMNS = {
-    "student": ("Student", 220), "program": ("Program", 80), "year": ("Year", 50),
-    "score": ("Score", 70), "percent": ("%", 70), "status": ("Status", 90),
-    "time": ("Time (min)", 80), "submitted": ("Submitted", 140),
+    "student": ("Student", 260), "score": ("Score", 100), "percent": ("%", 80),
+    "status": ("Result", 130), "time": ("Time (min)", 90), "submitted": ("Submitted", 160),
 }
 
 
