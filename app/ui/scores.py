@@ -1,4 +1,5 @@
 """Window showing the students' scores for one exam (Results Service)."""
+import json
 import tkinter as tk
 from datetime import datetime
 from tkinter import ttk
@@ -20,8 +21,12 @@ def pick(data: dict, *keys, default=""):
 def split_results(data) -> tuple[dict, list]:
     if isinstance(data, list):
         return {}, data
-    if isinstance(data, dict) and isinstance(data.get("results", []), list):
-        return data.get("analytics") or {}, data.get("results", [])
+    if isinstance(data, dict):
+        for key in ("results", "data", "items", "submissions", "attempts"):
+            if isinstance(data.get(key), list):
+                return data.get("analytics") or {}, data[key]
+        if not any(isinstance(value, list) for value in data.values()):
+            return {}, []
     raise ValueError("The server sent a response this app does not understand.")
 
 
@@ -111,7 +116,10 @@ class ScoresWindow(tk.Toplevel):
         if results:
             self.status.set(summary_text(analytics, len(results)))
         else:
-            self.status.set("No student has submitted this exam yet.")
+            reply = json.dumps(data)[:300]
+            self.status.set(
+                f"No scores found for exam {self.exam_id}. The server replied: {reply}"
+            )
 
     def _failed(self, exc):
         if isinstance(exc, SessionExpired):
