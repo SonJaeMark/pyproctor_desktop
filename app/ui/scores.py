@@ -57,6 +57,15 @@ def summary_text(analytics: dict, count: int) -> str:
     return "   ·   ".join(parts)
 
 
+def student_email(result: dict) -> str:
+    """Email from the reply if present, else built from a student number (auth doc rule)."""
+    email = pick(result, "studentEmail", "student_email", "email")
+    if email:
+        return email
+    student_id = str(pick(result, "studentId", "student_id"))
+    return f"{student_id}@ntc.edu.ph" if student_id.isdigit() else ""
+
+
 def result_row(result: dict) -> tuple:
     percentage = pick(result, "percentage", default=None)
     score = pick(result, "score", default=None)
@@ -68,6 +77,7 @@ def result_row(result: dict) -> tuple:
     return (
         pick(result, "studentName", "student_name")
         or pick(result, "studentId", "student_id"),
+        student_email(result),
         shown,
         f"{float(percentage):.1f}%" if percentage is not None else "",
         pick(result, "result", "status") or pick(result, "gradingStatus", "grading_status"),
@@ -78,7 +88,7 @@ def result_row(result: dict) -> tuple:
 
 
 COLUMNS = {
-    "student": ("Student", 260), "score": ("Score", 100), "percent": ("%", 80),
+    "student": ("Student", 150), "email": ("Email", 210), "score": ("Score", 100), "percent": ("%", 80),
     "status": ("Result", 130), "time": ("Time (min)", 90), "submitted": ("Submitted", 160),
 }
 
