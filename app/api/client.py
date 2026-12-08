@@ -56,13 +56,19 @@ class ApiClient:
 
     # ------------------------------------------------------------ exams
     def list_exams(self) -> list:
-        return self._call("GET", "/api/v1/exams")
+        return self._call("GET", "/api/v1/exam")
+
+    def list_results(self, exam_id: str):
+        return self._call("GET", f"/api/v1/results/exams/{exam_id}/")
+
+    def list_questions(self, exam_id: str):
+        return self._call("GET", f"/api/v1/exam/{exam_id}/questions")
 
     def create_exam(self, payload: dict) -> dict:
-        return self._call("POST", "/api/v1/exams", json=payload)
+        return self._call("POST", "/api/v1/exam", json=payload)
 
     def add_question(self, exam_id: str, payload: dict) -> dict:
-        return self._call("POST", f"/api/v1/exams/{exam_id}/questions", json=payload)
+        return self._call("POST", f"/api/v1/exam/{exam_id}/questions", json=payload)
 
     # ------------------------------------------------------------ internals
     def _call(self, method: str, path: str, auth: bool = True, **kwargs):

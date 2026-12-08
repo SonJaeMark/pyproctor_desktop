@@ -8,6 +8,7 @@ from .admin_view import AdminView
 from .async_utils import run_async
 from .instructor_view import InstructorView
 from .login import LoginFrame
+from .theme import apply_theme
 
 VIEWS = {"ADMIN": AdminView, "INSTRUCTOR": InstructorView}
 
@@ -19,6 +20,7 @@ class App(tk.Tk):
         self.title(APP_NAME)
         self.geometry("960x600")
         self.minsize(760, 440)
+        apply_theme(self)
         self._frame: ttk.Frame | None = None
         self.show_login(resume=True)
 
