@@ -1,4 +1,4 @@
-"""Window showing the students' scores for one exam (Exam Service v2 results)."""
+"""Window showing the students' scores for one exam (Results Service)."""
 import json
 import tkinter as tk
 from datetime import datetime
@@ -43,7 +43,6 @@ def summary_text(analytics: dict, count: int) -> str:
     for label, keys in (
         ("Passed", ("passed_count", "passedCount")),
         ("Failed", ("failed_count", "failedCount")),
-        ("Needs review", ("pending_review_count", "pendingReviewCount")),
         ("Average", ("average_score", "averageScore")),
         ("Highest", ("highest_score", "highestScore")),
         ("Lowest", ("lowest_score", "lowestScore")),
@@ -57,39 +56,46 @@ def summary_text(analytics: dict, count: int) -> str:
     return "   ·   ".join(parts)
 
 
-def student_email(result: dict) -> str:
-    """Email from the reply if present, else built from a student number (auth doc rule)."""
-    email = pick(result, "studentEmail", "student_email", "email")
-    if email:
-        return email
-    student_id = str(pick(result, "studentId", "student_id"))
-    return f"{student_id}@ntc.edu.ph" if student_id.isdigit() else ""
+def student_label(result: dict) -> str:
+    """Student number from the school email (424001234@domain -> 424001234).
+
+    Falls back to the stored id when the server sent no email.
+    """
+    email = str(pick(result, "student_email", "studentEmail", "email") or "").strip()
+    if "@" in email:
+        return email.split("@", 1)[0]
+    stored = str(pick(result, "student_id", "studentId") or "")
+    return "" if stored.startswith("usr_") else stored  # never show the internal usr_ code
+
+
+def student_name(result: dict) -> str:
+    name = pick(result, "student_name", "studentName", "full_name", "fullName", "name")
+    if name:
+        return str(name)
+    parts = (pick(result, "firstname", "firstName"), pick(result, "middlename", "middleName"),
+             pick(result, "lastname", "lastName"))
+    return " ".join(str(p) for p in parts if p)
 
 
 def result_row(result: dict) -> tuple:
     percentage = pick(result, "percentage", default=None)
-    score = pick(result, "score", default=None)
-    total = pick(result, "totalPoints", "total_points", default=None)
-    if score is None:
-        shown = ""  # not graded yet
-    else:
-        shown = f"{score}/{total}" if total is not None else str(score)
     return (
-        pick(result, "studentName", "student_name")
-        or pick(result, "studentId", "student_id"),
-        student_email(result),
-        shown,
+        student_label(result),
+        student_name(result),
+        pick(result, "program"),
+        pick(result, "year_level", "yearLevel"),
+        pick(result, "score"),
         f"{float(percentage):.1f}%" if percentage is not None else "",
-        pick(result, "result", "status") or pick(result, "gradingStatus", "grading_status"),
-        minutes(pick(result, "timeUsedSeconds", "time_used_seconds", "timeAccumulatedSeconds",
-                     "time_accumulated_seconds", default=None)),
-        when(pick(result, "submittedAt", "submitted_at", default=None)),
+        pick(result, "status"),
+        minutes(pick(result, "time_accumulated_seconds", "timeAccumulatedSeconds", default=None)),
+        when(pick(result, "submitted_at", "submittedAt", default=None)),
     )
 
 
 COLUMNS = {
-    "student": ("Student", 150), "email": ("Email", 210), "score": ("Score", 100), "percent": ("%", 80),
-    "status": ("Result", 130), "time": ("Time (min)", 90), "submitted": ("Submitted", 160),
+    "student": ("Student", 120), "name": ("Name", 200), "program": ("Program", 80), "year": ("Year", 50),
+    "score": ("Score", 70), "percent": ("%", 70), "status": ("Status", 90),
+    "time": ("Time (min)", 80), "submitted": ("Submitted", 140),
 }
 
 

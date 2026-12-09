@@ -421,7 +421,7 @@ class MonitorTab(BaseTab):
                 "",
                 "end",
                 values=(
-                    logic.pick(row, "studentId", "student_id"),
+                    logic.student_label(row),
                     logic.pick(row, "status"),
                     logic.format_seconds(logic.pick(row, "timeRemaining", "time_remaining")),
                     row["score"],
@@ -530,8 +530,8 @@ class ScoresTab(BaseTab):
                 "",
                 "end",
                 values=(
-                    logic.pick(row, "student_id"),
-                    logic.pick(row, "student_name"),
+                    logic.student_label(row),
+                    logic.pick(row, "student_name", "studentName"),
                     logic.pick(row, "program"),
                     logic.pick(row, "score"),
                     logic.pick(row, "percentage"),
