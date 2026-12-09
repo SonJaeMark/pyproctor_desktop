@@ -1,4 +1,5 @@
 """Turn form input into Exam Service payloads (no Tkinter, so it is easy to test)."""
+
 import uuid
 from datetime import UTC, datetime
 

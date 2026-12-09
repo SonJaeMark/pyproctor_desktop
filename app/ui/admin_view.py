@@ -1,430 +1,319 @@
-import random
+"""Admin screens, using the same cards and theme as the instructor side."""
+
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from app.admin_forms import register_payload
+from app.api import admin_api as api
 from app.api.errors import ApiError, SessionExpired
 
+from . import theme
 from .async_utils import run_async
-
-EXAM_STATUSES = ("PENDING", "APPROVED", "REJECTED", "REVISED")
-PROGRAMS = ("BSIT", "BSCS", "BSIS", "BSCpE")  # edit to match your school's programs
-YEAR_LEVELS = ("1", "2", "3", "4")
-EMAIL_DOMAIN = "@ntc.edu.ph"
-STUDENT_ID_MIN = 424001234
-STUDENT_ID_MAX = 424009999
+from .instructor_view import InstructorView
+from .my_exams import as_list, format_questions
+from .scores import when
 
 
-def _friendly(exc) -> str:
-    if isinstance(exc, ApiError):
-        if exc.status_code in (404, 405):
-            return f"This feature is not available on the server yet (HTTP {exc.status_code})."
-        return exc.message
-    return "Unexpected error."
-
-
-def _make_tree(parent, columns):
-    """columns: list of (key, heading, width). Returns a Treeview with a scrollbar."""
-    frame = ttk.Frame(parent)
-    frame.pack(fill="both", expand=True, pady=(8, 0))
-    tree = ttk.Treeview(
-        frame, columns=[c[0] for c in columns], show="headings", selectmode="browse"
-    )
-    for key, heading, width in columns:
-        tree.heading(key, text=heading)
-        tree.column(key, width=width, anchor="w")
-    scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=scroll.set)
-    tree.pack(side="left", fill="both", expand=True)
-    scroll.pack(side="right", fill="y")
-    return tree
+def error_text(exc) -> str:
+    if not isinstance(exc, ApiError):
+        return str(exc) if isinstance(exc, ValueError) else "Unexpected error."
+    if exc.status_code in (404, 405):
+        return f"Not available: the server has no support for this yet (HTTP {exc.status_code})."
+    return exc.message
 
 
 class AdminView(ttk.Frame):
+    # Reuse the instructor's layout helpers so both sides look the same.
+    _build_scroll_area = InstructorView._build_scroll_area
+    _wheel = InstructorView._wheel
+    _card = InstructorView._card
+    _field = InstructorView._field
+    _footer = InstructorView._footer
+    _failed = InstructorView._failed
+
     def __init__(self, master, app, user: dict):
         super().__init__(master, padding=16)
         self.app = app
-        self.client = app.client
         self.user = user
 
         header = ttk.Frame(self)
-        header.pack(fill="x")
+        header.pack(fill="x", pady=(0, 8))
         ttk.Label(header, text=user.get("fullName", ""), font=("Segoe UI", 11, "bold")).pack(
             side="left"
         )
-        ttk.Label(header, text="  (Admin)").pack(side="left")
         ttk.Button(header, text="Sign out", command=app.sign_out).pack(side="right")
-
-        notebook = ttk.Notebook(self)
-        notebook.pack(fill="both", expand=True, pady=(12, 0))
-
-        self.register_tab = RegisterTab(notebook, self)
-        self.users_tab = UsersTab(notebook, self)
-        self.exams_tab = ExamsTab(notebook, self)
-        notebook.add(self.register_tab, text="Register account")
-        notebook.add(self.users_tab, text="Accounts")
-        notebook.add(self.exams_tab, text="Exam approvals")
-
-        self.users_tab.load()
-        self.exams_tab.load()
-
-    def fail(self, exc, status: tk.StringVar):
-        """Shared error handler: expired session -> login screen, otherwise show message."""
-        if isinstance(exc, SessionExpired):
-            self.app.show_login(exc.message)
-            return
-        status.set(_friendly(exc))
-
-
-# --------------------------------------------------------------------------- Register
-class RegisterTab(ttk.Frame):
-    def __init__(self, parent, view: AdminView):
-        super().__init__(parent, padding=16)
-        self.view = view
-        self.status = tk.StringVar()
-        self._used: set[str] = set()  # student IDs already taken
-        self._ids_known = False  # True once the accounts list loaded
-
-        self.role = tk.StringVar(value="INSTRUCTOR")
-        self.first = tk.StringVar()
-        self.middle = tk.StringVar()
-        self.last = tk.StringVar()
-        self.email = tk.StringVar()
-        self.password = tk.StringVar()
-        self.student_id = tk.StringVar()
-        self.program = tk.StringVar(value=PROGRAMS[0])
-        self.year = tk.StringVar(value=YEAR_LEVELS[0])
-
-        form = ttk.Frame(self)
-        form.pack(anchor="nw")
-        self._row = 0
-
-        role_box = self._field(
-            form,
-            "Role",
-            ttk.Combobox,
-            self.role,
-            values=("INSTRUCTOR", "STUDENT"),
-            state="readonly",
+        ttk.Button(header, text="Exam Approval", command=lambda: ApprovalWindow(self, app)).pack(
+            side="right", padx=8
         )
-        role_box.bind("<<ComboboxSelected>>", lambda _e: self._sync_fields())
-        self._field(form, "First name", ttk.Entry, self.first)
-        self._field(form, "Middle name (optional)", ttk.Entry, self.middle)
-        self._field(form, "Last name", ttk.Entry, self.last)
-        self.email_w = self._field(form, "NTC email", ttk.Entry, self.email)
-        self._field(form, "Temporary password", ttk.Entry, self.password, show="•")
-        self.sid_w = self._field(form, "Student ID (auto)", ttk.Entry, self.student_id)
-        self.prog_w = self._field(
-            form, "Program", ttk.Combobox, self.program, values=PROGRAMS, state="readonly"
+        ttk.Button(
+            header, text="Manage Accounts", command=lambda: AccountsWindow(self, app, user)
+        ).pack(side="right")
+
+        self._build_scroll_area()
+        self._build_register_form()
+
+    def destroy(self):
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.unbind_all(sequence)
+        super().destroy()
+
+    def _build_register_form(self):
+        card = self._card("Register an Account")
+        ttk.Label(card, text="Role", style="Muted.Card.TLabel").pack(anchor="w")
+        self.role = tk.StringVar(value="Student")
+        picker = ttk.Combobox(
+            card, textvariable=self.role, values=("Student", "Instructor"), state="readonly"
         )
-        self.year_w = self._field(
-            form, "Year level", ttk.Combobox, self.year, values=YEAR_LEVELS, state="readonly"
-        )
+        picker.pack(anchor="w", pady=(0, 10))
+        picker.bind("<<ComboboxSelected>>", lambda _e: self._build_role_fields())
 
-        self.button = ttk.Button(self, text="Create account", command=self.submit)
-        self.button.pack(anchor="w", pady=(14, 4))
-        ttk.Label(self, textvariable=self.status, wraplength=520).pack(anchor="w")
-        self._sync_fields()
-        self._refresh_ids()
-
-    def _field(self, form, label, widget_cls, var, **kw):
-        ttk.Label(form, text=label).grid(row=self._row, column=0, sticky="w", pady=4, padx=(0, 12))
-        w = widget_cls(form, width=34, textvariable=var, **kw)
-        w.grid(row=self._row, column=1, sticky="w", pady=4)
-        self._row += 1
-        return w
-
-    def _sync_fields(self):
-        is_student = self.role.get() == "STUDENT"
-        self.email_w.configure(state="disabled" if is_student else "normal")
-        self.sid_w.configure(state="readonly" if is_student else "disabled")
-        self.prog_w.configure(state="readonly" if is_student else "disabled")
-        self.year_w.configure(state="readonly" if is_student else "disabled")
-        if is_student and not self.student_id.get():
-            self._assign_id()
-
-    # ---- student ID generation
-    def _pick_id(self):
-        """Lowest free ID if we know the existing ones, otherwise a random free ID."""
-        if self._ids_known:
-            for n in range(STUDENT_ID_MIN, STUDENT_ID_MAX + 1):
-                if str(n) not in self._used:
-                    return str(n)
-            return None
-        for _ in range(500):
-            s = str(random.randint(STUDENT_ID_MIN, STUDENT_ID_MAX))
-            if s not in self._used:
-                return s
-        return None
-
-    def _assign_id(self):
-        new = self._pick_id()
-        self.student_id.set(new or "")
-
-    def _refresh_ids(self):
-        run_async(self, self.view.client.list_users, self._ids_loaded, lambda _e: None)
-
-    def _ids_loaded(self, users):
-        for u in users:
-            candidates = (str(u.get("studentId") or ""), str(u.get("email") or "").split("@")[0])
-            for c in candidates:
-                if c.isdigit() and STUDENT_ID_MIN <= int(c) <= STUDENT_ID_MAX:
-                    self._used.add(c)
-        self._ids_known = True
-        if self.role.get() == "STUDENT" and (
-            not self.student_id.get() or self.student_id.get() in self._used
+        self.fields = {}
+        for key, label in (
+            ("firstName", "First name"),
+            ("middleName", "Middle name (required for instructors)"),
+            ("lastName", "Last name"),
         ):
-            self._assign_id()
+            self.fields[key] = tk.StringVar()
+            self._field(card, label, self.fields[key])
+        self.fields["password"] = tk.StringVar()
+        ttk.Label(card, text="Temporary password", style="Muted.Card.TLabel").pack(anchor="w")
+        ttk.Entry(card, textvariable=self.fields["password"], show="•").pack(fill="x", pady=(0, 10))
+        self.role_box = ttk.Frame(card, style="Card.TFrame")
+        self.role_box.pack(fill="x")
+        self._build_role_fields()
+        self.button, self.status = self._footer(card, "Create account", self.register)
 
-    @staticmethod
-    def _is_duplicate(exc: ApiError) -> bool:
-        msg = exc.message.lower()
-        if exc.status_code == 409:
-            return True
-        return exc.status_code in (400, 422) and any(
-            w in msg for w in ("exist", "duplicate", "already", "taken")
-        )
-
-    # ---- submit
-    def _build_payload(self):
-        """Returns (payload, error_message)."""
-        role = self.role.get()
-        first, last = self.first.get().strip(), self.last.get().strip()
-        middle, password = self.middle.get().strip(), self.password.get()
-        if not first or not last:
-            return None, "First name and last name are required."
-        if len(password) < 8:
-            return None, "Password must be at least 8 characters."
-
-        payload = {"role": role, "firstName": first, "lastName": last, "password": password}
-        if middle:
-            payload["middleName"] = middle
-
-        if role == "INSTRUCTOR":
-            email = self.email.get().strip().lower()
-            if not email.endswith(EMAIL_DOMAIN) or len(email) <= len(EMAIL_DOMAIN):
-                return None, f"Instructor email must end with {EMAIL_DOMAIN}."
-            payload["email"] = email
+    def _build_role_fields(self):
+        for child in self.role_box.winfo_children():
+            child.destroy()
+        for key in ("program", "yearLevel", "block", "subjects"):
+            self.fields.pop(key, None)
+        if self.role.get() == "Student":
+            wanted = (
+                ("program", "Program (e.g. BSIT)"),
+                ("yearLevel", "Year level"),
+                ("block", "Block (e.g. 1)"),
+            )
         else:
-            sid = self.student_id.get().strip()
-            if not sid.isdigit() or not (STUDENT_ID_MIN <= int(sid) <= STUDENT_ID_MAX):
-                return None, (
-                    f"No free student ID available in {STUDENT_ID_MIN} to {STUDENT_ID_MAX}."
-                )
-            payload["studentId"] = sid
-            payload["email"] = f"{sid}{EMAIL_DOMAIN}"
-            payload["program"] = self.program.get()
-            payload["yearLevel"] = int(self.year.get())
-        return payload, ""
+            wanted = (("subjects", "Subjects (comma separated)"),)
+        for key, label in wanted:
+            self.fields[key] = tk.StringVar()
+            self._field(self.role_box, label, self.fields[key])
 
-    def submit(self):
-        payload, error = self._build_payload()
-        if error:
-            self.status.set(error)
+    def register(self):
+        form = {key: var.get() for key, var in self.fields.items()}
+        form["role"] = self.role.get()
+        try:
+            payload = register_payload(form)
+        except ValueError as exc:
+            self.status.set(str(exc))
             return
         self.button.state(["disabled"])
-        self.status.set("Creating account… (the server may be waking up)")
-        self.password.set("")  # don't keep the password around
-        run_async(self, lambda: self._do_register(payload), self._ok, self._failed)
+        self.status.set("Creating account… the server may take a moment to wake up.")
+        run_async(
+            self,
+            lambda: api.register_user(self.app.client, payload),
+            self._registered,
+            lambda exc: self._failed(exc, self.button, self.status),
+        )
 
-    def _do_register(self, payload: dict):
-        """Runs in a worker thread: no Tk widgets or Tk variables in here."""
-        is_student = payload["role"] == "STUDENT"
-        for attempt in range(5):
-            try:
-                return self.view.client.register_user(payload), payload
-            except ApiError as exc:
-                if not (is_student and attempt < 4 and self._is_duplicate(exc)):
-                    raise
-                self._used.add(payload["studentId"])
-                new = self._pick_id()
-                if new is None:
-                    raise
-                payload["studentId"] = new
-                payload["email"] = f"{new}{EMAIL_DOMAIN}"
-
-    def _ok(self, data):
-        result, payload = data
+    def _registered(self, data):
         self.button.state(["!disabled"])
-        name = (result or {}).get("fullName", "account")
-        message = f"Created: {name} ({(result or {}).get('role', '')})"
-        sid = payload.get("studentId")
-        if sid:
-            self._used.add(sid)
-            message += f". Student ID: {sid}, email: {payload['email']}"
-        self.status.set(message)
-        for var in (self.first, self.middle, self.last, self.email):
+        for var in self.fields.values():
             var.set("")
-        self.student_id.set("")
-        if self.role.get() == "STUDENT":
-            self._assign_id()
-        self._refresh_ids()
-        self.view.users_tab.load()
+        data = data or {}
+        email = data.get("email", "")
+        self.clipboard_clear()
+        self.clipboard_append(email)
+        self.status.set(f"Account created: {email} (email copied).")
+        messagebox.showinfo(
+            "Account created", f"{data.get('fullName', '')}\nEmail: {email}", parent=self
+        )
+
+
+class ListWindow(tk.Toplevel):
+    """A window with a status line, a Refresh button and a table."""
+
+    def __init__(self, master, app, title: str, columns: dict):
+        super().__init__(master, background=theme.BG)
+        self.app = app
+        self.title(title)
+        self.geometry("820x600")
+        top = ttk.Frame(self, padding=12)
+        top.pack(fill="x")
+        self.status = tk.StringVar()
+        ttk.Label(top, textvariable=self.status, wraplength=650).pack(side="left")
+        ttk.Button(top, text="Refresh", command=self.load).pack(side="right")
+        self.table = ttk.Treeview(
+            self, columns=list(columns), show="headings", height=8, selectmode="browse"
+        )
+        for key, (label, width) in columns.items():
+            self.table.heading(key, text=label)
+            self.table.column(key, width=width)
+        self.table.pack(fill="x", padx=12)
+
+    def run(self, fn, on_ok):
+        def done(data):
+            try:
+                on_ok(data)
+            except ValueError as exc:
+                self.status.set(str(exc))
+
+        run_async(self, fn, done, self._failed)
 
     def _failed(self, exc):
-        self.button.state(["!disabled"])
-        self.view.fail(exc, self.status)
+        if isinstance(exc, SessionExpired):
+            app = self.app
+            self.destroy()
+            app.show_login(exc.message)
+            return
+        self.status.set(error_text(exc))
 
 
-# --------------------------------------------------------------------------- Accounts
-class UsersTab(ttk.Frame):
-    def __init__(self, parent, view: AdminView):
-        super().__init__(parent, padding=12)
-        self.view = view
-        self.status = tk.StringVar()
-
-        bar = ttk.Frame(self)
+class AccountsWindow(ListWindow):
+    def __init__(self, master, app, user: dict):
+        columns = {
+            "name": ("Name", 230),
+            "email": ("Email", 280),
+            "role": ("Role", 120),
+            "active": ("Active", 80),
+        }
+        super().__init__(master, app, "Manage Accounts", columns)
+        self.me = user.get("userId")
+        bar = ttk.Frame(self, padding=12)
         bar.pack(fill="x")
-        ttk.Button(bar, text="Refresh", command=self.load).pack(side="left")
-        ttk.Button(bar, text="Activate", command=lambda: self.set_active(True)).pack(
-            side="left", padx=6
+        ttk.Button(
+            bar, text="Activate", style="Accent.TButton", command=lambda: self.set_active(True)
+        ).pack(side="right")
+        ttk.Button(bar, text="Deactivate", command=lambda: self.set_active(False)).pack(
+            side="right", padx=8
         )
-        ttk.Button(bar, text="Deactivate", command=lambda: self.set_active(False)).pack(side="left")
-        self.tree = _make_tree(
-            self,
-            [
-                ("email", "Email", 260),
-                ("name", "Name", 220),
-                ("role", "Role", 110),
-                ("active", "Active", 70),
-            ],
-        )
-        ttk.Label(self, textvariable=self.status, wraplength=700).pack(anchor="w", pady=(8, 0))
+        self.load()
 
     def load(self):
         self.status.set("Loading accounts…")
-        run_async(
-            self,
-            self.view.client.list_users,
-            self._loaded,
-            lambda e: self.view.fail(e, self.status),
-        )
+        self.run(lambda: api.list_users(self.app.client), self._loaded)
 
-    def _loaded(self, users):
-        self.tree.delete(*self.tree.get_children())
-        for i, u in enumerate(users):
-            active = u.get("isActive")
-            shown = "Yes" if active is True else "No" if active is False else "—"
-            self.tree.insert(
+    def _loaded(self, data):
+        users = as_list(data, "users")
+        self.table.delete(*self.table.get_children())
+        for u in users:
+            active = {True: "Yes", False: "No"}.get(u.get("isActive"), "—")
+            self.table.insert(
                 "",
                 "end",
-                iid=str(u.get("userId") or i),
-                values=(u.get("email", ""), u.get("fullName", ""), u.get("role", ""), shown),
+                iid=u.get("userId"),
+                values=(u.get("fullName", ""), u.get("email", ""), u.get("role", ""), active),
             )
-        self.status.set(f"{len(users)} account(s).")
+        self.status.set(f"Total accounts: {len(users)}")
 
     def set_active(self, active: bool):
-        selected = self.tree.selection()
-        if not selected:
-            self.status.set("Select an account first.")
+        selection = self.table.selection()
+        if not selection:
+            self.status.set("Click an account first.")
             return
-        user_id = selected[0]
-        if user_id == self.view.user.get("userId"):
-            self.status.set("You cannot change your own account.")
+        user_id = selection[0]
+        if user_id == self.me and not active:
+            self.status.set("You cannot deactivate your own account.")
             return
-        email = self.tree.set(user_id, "email")
-        verb = "activate" if active else "deactivate"
-        if not messagebox.askyesno("Confirm", f"Do you want to {verb} {email}?"):
+        verb = "Activate" if active else "Deactivate"
+        name = self.table.set(user_id, "name")
+        if not messagebox.askyesno(verb, f"{verb} {name}?", parent=self):
             return
         self.status.set("Saving…")
-        run_async(
-            self,
-            lambda: self.view.client.set_user_active(user_id, active),
+        self.run(
+            lambda: api.set_user_active(self.app.client, user_id, active),
             lambda _r: self.load(),
-            lambda e: self.view.fail(e, self.status),
         )
 
 
-# --------------------------------------------------------------------------- Exam approvals
-class ExamsTab(ttk.Frame):
-    def __init__(self, parent, view: AdminView):
-        super().__init__(parent, padding=12)
-        self.view = view
-        self.status = tk.StringVar()
-        self.filter = tk.StringVar(value="ALL")
-        self._exams: list = []
-
-        bar = ttk.Frame(self)
-        bar.pack(fill="x")
-        ttk.Button(bar, text="Refresh", command=self.load).pack(side="left")
-        ttk.Button(bar, text="Approve", command=lambda: self.set_status("APPROVED")).pack(
-            side="left", padx=(12, 6)
-        )
-        ttk.Button(bar, text="Reject", command=lambda: self.set_status("REJECTED")).pack(
-            side="left"
-        )
-        ttk.Button(bar, text="Needs revision", command=lambda: self.set_status("REVISED")).pack(
-            side="left", padx=6
-        )
-        flt = ttk.Combobox(
-            bar,
-            textvariable=self.filter,
-            width=12,
-            state="readonly",
-            values=("ALL",) + EXAM_STATUSES,
-        )
-        flt.pack(side="right")
-        ttk.Label(bar, text="Show:").pack(side="right", padx=(0, 6))
-        flt.bind("<<ComboboxSelected>>", lambda _e: self._render())
-
-        self.tree = _make_tree(
-            self,
-            [
-                ("title", "Title", 280),
-                ("status", "Status", 100),
-                ("start", "Start", 160),
-                ("end", "End", 160),
-            ],
-        )
-        ttk.Label(self, textvariable=self.status, wraplength=700).pack(anchor="w", pady=(8, 0))
+class ApprovalWindow(ListWindow):
+    def __init__(self, master, app):
+        columns = {
+            "title": ("Title", 280),
+            "duration": ("Minutes", 70),
+            "start": ("Start", 150),
+            "end": ("End", 150),
+            "state": ("Status", 100),
+        }
+        super().__init__(master, app, "Exam Approval", columns)
+        self.selected: str | None = None
+        self.table.bind("<<TreeviewSelect>>", lambda _e: self.open_selected())
+        bar = ttk.Frame(self, padding=(12, 8))
+        bar.pack(side="bottom", fill="x")
+        ttk.Label(bar, text="Remarks").pack(side="left")
+        self.remarks = tk.StringVar()
+        ttk.Entry(bar, textvariable=self.remarks).pack(side="left", fill="x", expand=True, padx=8)
+        for text, decision, style in (
+            ("Approve", "APPROVED", "Accent.TButton"),
+            ("Needs revision", "REVISED", "TButton"),
+            ("Reject", "REJECTED", "TButton"),
+        ):
+            ttk.Button(bar, text=text, style=style, command=lambda d=decision: self.decide(d)).pack(
+                side="left", padx=2
+            )
+        self.detail = tk.Text(self, wrap="word", background=theme.CARD, state="disabled")
+        self.detail.pack(fill="both", expand=True, padx=12, pady=(8, 0))
+        self.load()
 
     def load(self):
         self.status.set("Loading exams…")
-        run_async(
-            self,
-            self.view.client.list_exams_for_review,
-            self._loaded,
-            lambda e: self.view.fail(e, self.status),
-        )
+        self.run(self.app.client.list_exams, self._loaded)
 
-    def _loaded(self, exams):
-        self._exams = exams
-        self._render()
-
-    def _render(self):
-        wanted = self.filter.get()
-        self.tree.delete(*self.tree.get_children())
-        shown = 0
-        for i, e in enumerate(self._exams):
-            status = str(e.get("status") or "").upper()
-            if wanted != "ALL" and status != wanted:
-                continue
-            self.tree.insert(
+    def _loaded(self, data):
+        exams = as_list(data, "exams")
+        self.selected = None
+        self.table.delete(*self.table.get_children())
+        self._show("")
+        for e in exams:
+            self.table.insert(
                 "",
                 "end",
-                iid=str(e.get("examId") or i),
+                iid=e.get("examId"),
                 values=(
                     e.get("title", ""),
-                    status or "—",
-                    e.get("startTime", ""),
-                    e.get("endTime", ""),
+                    e.get("duration", ""),
+                    when(e.get("startTime")),
+                    when(e.get("endTime")),
+                    e.get("approvalStatus") or e.get("status") or "—",
                 ),
             )
-            shown += 1
-        self.status.set(f"{shown} exam(s) shown.")
+        self.status.set(f"Total exams: {len(exams)}. Click one to review its questions.")
 
-    def set_status(self, new_status: str):
-        selected = self.tree.selection()
-        if not selected:
-            self.status.set("Select an exam first.")
+    def open_selected(self):
+        selection = self.table.selection()
+        if not selection:
             return
-        exam_id = selected[0]
-        title = self.tree.set(exam_id, "title")
-        if not messagebox.askyesno("Confirm", f"Mark “{title}” as {new_status}?"):
+        exam_id = self.selected = selection[0]
+        self._show("Loading questions…")
+
+        def done(data):
+            if exam_id == self.selected:  # ignore a slow reply for an earlier click
+                self._show(format_questions(as_list(data, "questions")))
+
+        self.run(lambda: self.app.client.list_questions(exam_id), done)
+
+    def decide(self, decision: str):
+        exam_id, remarks = self.selected, self.remarks.get().strip()
+        if not exam_id:
+            self.status.set("Click an exam first.")
             return
+        if decision != "APPROVED" and not remarks:
+            self.status.set("Write a remark so the instructor knows why.")
+            return
+        title = self.table.set(exam_id, "title")
+        if not messagebox.askyesno("Confirm", f"Mark “{title}” as {decision}?", parent=self):
+            return
+
+        def done(_result):
+            self.remarks.set("")
+            self.load()
+
         self.status.set("Saving…")
-        run_async(
-            self,
-            lambda: self.view.client.set_exam_status(exam_id, new_status),
-            lambda _r: self.load(),
-            lambda e: self.view.fail(e, self.status),
-        )
+        self.run(lambda: api.decide_exam(self.app.client, exam_id, decision, remarks), done)
+
+    def _show(self, text: str):
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        self.detail.insert("1.0", text)
+        self.detail.configure(state="disabled")
