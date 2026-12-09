@@ -61,6 +61,9 @@ def student_label(result: dict) -> str:
 
     Falls back to the stored id when the server sent no email.
     """
+    number = str(pick(result, "student_number", "studentNumber") or "").strip()
+    if number:
+        return number
     email = str(
         pick(result, "student_email", "studentEmail", "email", "ntc_email", "ntcEmail",
              "user_email", "userEmail") or ""
