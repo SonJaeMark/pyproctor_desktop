@@ -54,12 +54,16 @@ class ApiClient:
         finally:
             self._store.clear()
 
+    def lookup_students(self, codes: list) -> dict:
+        """Turn usr_ codes into student number, email and name (instructors only)."""
+        return self._call("POST", "/api/v1/auth/students/lookup", json={"codes": codes})
+
     # ------------------------------------------------------------ exams
     def list_exams(self) -> list:
         return self._call("GET", "/api/v1/exam")
 
     def list_results(self, exam_id: str):
-        return self._call("GET", f"/api/v2/exam/{exam_id}/results")
+        return self._call("GET", f"/api/v1/results/exams/{exam_id}/")
 
     def list_questions(self, exam_id: str):
         return self._call("GET", f"/api/v1/exam/{exam_id}/questions")

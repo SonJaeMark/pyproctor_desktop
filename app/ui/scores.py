@@ -83,6 +83,28 @@ def student_name(result: dict) -> str:
     return " ".join(str(p) for p in parts if p)
 
 
+def user_code(result: dict) -> str:
+    return str(pick(result, "student_id", "studentId") or "")
+
+
+def needs_lookup(result: dict) -> bool:
+    """True when the row only has the internal usr_ code and no student number/email."""
+    has_number = pick(result, "student_number", "studentNumber", "student_email", "studentEmail")
+    return user_code(result).startswith("usr_") and not has_number
+
+
+def merge_student(result: dict, info: dict | None) -> dict:
+    """Add the student number, email and name that the auth service looked up."""
+    if not info:
+        return result
+    return {
+        **result,
+        "studentNumber": info.get("studentNumber"),
+        "studentEmail": info.get("email"),
+        "studentName": info.get("name"),
+    }
+
+
 def result_row(result: dict) -> tuple:
     percentage = pick(result, "percentage", default=None)
     return (
@@ -140,15 +162,44 @@ class ScoresWindow(tk.Toplevel):
             self.status.set(str(exc))
             return
         self.table.delete(*self.table.get_children())
-        for result in results:
-            self.table.insert("", "end", values=result_row(result))
+        items = [self.table.insert("", "end", values=result_row(r)) for r in results]
         if results:
             self.status.set(summary_text(analytics, len(results)))
+            self._lookup_students(results, items)
         else:
             reply = json.dumps(data)[:300]
             self.status.set(
                 f"No scores found for exam {self.exam_id}. The server replied: {reply}"
             )
+
+    def _lookup_students(self, results, items):
+        """Fill in student number + name for rows that only carry a usr_ code."""
+        codes = sorted({user_code(r) for r in results if needs_lookup(r)})
+        if not codes:
+            return
+        run_async(
+            self,
+            lambda: self.app.client.lookup_students(codes),
+            lambda data: self._apply_students(results, items, data),
+            self._lookup_failed,
+        )
+
+    def _apply_students(self, results, items, data):
+        students = data.get("students", {}) if isinstance(data, dict) else {}
+        for result, item in zip(results, items):
+            info = students.get(user_code(result))
+            if not info:
+                continue
+            try:
+                self.table.item(item, values=result_row(merge_student(result, info)))
+            except tk.TclError:
+                return  # the table was refreshed while the lookup was running
+
+    def _lookup_failed(self, exc):
+        if isinstance(exc, SessionExpired):
+            self.app.show_login(exc.message)
+            return
+        self.status.set(f"{self.status.get()}   ·   Student names unavailable.")
 
     def _failed(self, exc):
         if isinstance(exc, SessionExpired):
