@@ -61,7 +61,10 @@ def student_label(result: dict) -> str:
 
     Falls back to the stored id when the server sent no email.
     """
-    email = str(pick(result, "student_email", "studentEmail", "email") or "").strip()
+    email = str(
+        pick(result, "student_email", "studentEmail", "email", "ntc_email", "ntcEmail",
+             "user_email", "userEmail") or ""
+    ).strip()
     if "@" in email:
         return email.split("@", 1)[0]
     stored = str(pick(result, "student_id", "studentId") or "")
@@ -82,20 +85,21 @@ def result_row(result: dict) -> tuple:
     return (
         student_label(result),
         student_name(result),
-        pick(result, "program"),
-        pick(result, "year_level", "yearLevel"),
         pick(result, "score"),
         f"{float(percentage):.1f}%" if percentage is not None else "",
-        pick(result, "status"),
-        minutes(pick(result, "time_accumulated_seconds", "timeAccumulatedSeconds", default=None)),
+        pick(result, "result", "status", "grading_status", "gradingStatus"),
+        minutes(pick(
+            result, "time_used_seconds", "timeUsedSeconds", "time_accumulated_seconds",
+            "timeAccumulatedSeconds", "time_seconds", "timeSeconds", default=None,
+        )),
         when(pick(result, "submitted_at", "submittedAt", default=None)),
     )
 
 
 COLUMNS = {
-    "student": ("Student", 120), "name": ("Name", 200), "program": ("Program", 80), "year": ("Year", 50),
-    "score": ("Score", 70), "percent": ("%", 70), "status": ("Status", 90),
-    "time": ("Time (min)", 80), "submitted": ("Submitted", 140),
+    "student": ("Student", 120), "name": ("Name", 220),
+    "score": ("Score", 70), "percent": ("%", 70), "status": ("Result", 100),
+    "time": ("Time (min)", 90), "submitted": ("Submitted", 150),
 }
 
 
