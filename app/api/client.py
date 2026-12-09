@@ -63,7 +63,7 @@ class ApiClient:
         return self._call("GET", "/api/v1/exam")
 
     def list_results(self, exam_id: str):
-        return self._call("GET", f"/api/v1/results/exams/{exam_id}/")
+        return self._call("GET", f"/api/v2/exam/{exam_id}/results")
 
     def list_questions(self, exam_id: str):
         return self._call("GET", f"/api/v1/exam/{exam_id}/questions")
