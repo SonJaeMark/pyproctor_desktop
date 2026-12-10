@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Admin screens, using the same cards and theme as the instructor side."""
 
 import tkinter as tk
@@ -12,6 +13,7 @@ from .async_utils import run_async
 from .instructor_view import InstructorView
 from .my_exams import as_list, format_questions
 from .scores import when
+from .user_management import UsersWindow
 
 
 def error_text(exc) -> str:
@@ -46,7 +48,7 @@ class AdminView(ttk.Frame):
             side="right", padx=8
         )
         ttk.Button(
-            header, text="Manage Accounts", command=lambda: AccountsWindow(self, app, user)
+            header, text="Manage Accounts", command=lambda: UsersWindow(self, app, user)
         ).pack(side="right")
 
         self._build_scroll_area()
