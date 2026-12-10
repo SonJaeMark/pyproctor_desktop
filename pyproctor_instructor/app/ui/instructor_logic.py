@@ -18,6 +18,15 @@ def pick(row: dict, *keys, default=""):
     return default
 
 
+def student_label(row: dict) -> str:
+    """Student number from the email (424001234@domain -> 424001234); never the usr_ code."""
+    email = str(pick(row, "student_email", "studentEmail", "email") or "").strip()
+    if "@" in email:
+        return email.split("@", 1)[0]
+    stored = str(pick(row, "studentId", "student_id") or "")
+    return "" if stored.startswith("usr_") else stored
+
+
 def as_rows(data, key: str = "results") -> list:
     if isinstance(data, dict):
         data = data.get("results", data.get(key))

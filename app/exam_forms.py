@@ -1,8 +1,11 @@
 """Turn form input into Exam Service payloads (no Tkinter, so it is easy to test)."""
+
 import uuid
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo  # ADDED
 
-DATE_FORMAT = "%Y-%m-%d %H:%M"
+DATE_FORMAT = "%Y-%m-%d %I:%M %p"  # CHANGED: 12-hour time with AM/PM
+LOCAL_TZ = ZoneInfo("Asia/Manila")  # ADDED: the time typed in the form is Manila time
 
 
 def _required(value: str, label: str) -> str:
@@ -31,8 +34,12 @@ def _time(value: str, label: str) -> datetime:
     try:
         local = datetime.strptime(value.strip(), DATE_FORMAT)
     except ValueError:
-        raise ValueError(f"{label} must look like 2026-12-15 09:00.") from None
-    return local.astimezone(UTC)  # typed in this PC's local time
+        raise ValueError(
+            f"{label} must look like 2026-12-15 09:00 AM."
+        ) from None  # CHANGED: added AM
+    # CHANGED: attach Manila timezone first, then convert to UTC
+    # (before: local.astimezone(UTC), which used the PC/container timezone)
+    return local.replace(tzinfo=LOCAL_TZ).astimezone(UTC)
 
 
 def exam_payload(form: dict[str, str], instructor_id: str) -> dict:
