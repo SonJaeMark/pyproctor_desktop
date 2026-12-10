@@ -3,7 +3,12 @@ from datetime import datetime, timedelta
 from tkinter import ttk
 
 from app.api.errors import ApiError, SessionExpired
-from app.exam_forms import DATE_FORMAT, exam_payload, question_payload
+from app.exam_forms import (  # CHANGED: added LOCAL_TZ
+    DATE_FORMAT,
+    LOCAL_TZ,
+    exam_payload,
+    question_payload,
+)
 
 from . import theme
 from .async_utils import run_async
@@ -18,8 +23,8 @@ EXAM_FIELDS = [
     ("duration", "Duration (minutes)"),
     ("passingScore", "Passing score (%)"),
     ("item", "Number of items"),
-    ("startTime", "Start (YYYY-MM-DD HH:MM, your local time)"),
-    ("endTime", "End (YYYY-MM-DD HH:MM, your local time)"),
+    ("startTime", "Start (YYYY-MM-DD hh:mm AM/PM, Manila time)"),
+    ("endTime", "End (YYYY-MM-DD hh:mm AM/PM, Manila time)"),
     ("block", "Blocks (comma separated)"),
     ("yearLevel", "Year levels (comma separated)"),
     ("specificStudentId", "Specific student IDs (optional, comma separated)"),
@@ -40,14 +45,25 @@ class ChoiceRow(tk.Frame):
         super().__init__(master, background=theme.CARD)
         self.text = tk.StringVar()
         self.circle = tk.Canvas(
-            self, width=28, height=28, background=theme.CARD, cursor="hand2",
-            highlightthickness=1, highlightbackground=theme.CARD,
-            highlightcolor=theme.ACCENT, takefocus=True,
+            self,
+            width=28,
+            height=28,
+            background=theme.CARD,
+            cursor="hand2",
+            highlightthickness=1,
+            highlightbackground=theme.CARD,
+            highlightcolor=theme.ACCENT,
+            takefocus=True,
         )
         self.circle.pack(side="left")
         self.label = tk.Label(
-            self, text=f"Option {number}", width=9, anchor="w", cursor="hand2",
-            background=theme.CARD, foreground=theme.MUTED,
+            self,
+            text=f"Option {number}",
+            width=9,
+            anchor="w",
+            cursor="hand2",
+            background=theme.CARD,
+            foreground=theme.MUTED,
         )
         self.label.pack(side="left", padx=(6, 4))
         self.entry = ttk.Entry(self, textvariable=self.text)
@@ -86,9 +102,7 @@ class InstructorView(ttk.Frame):
             side="left"
         )
         ttk.Button(header, text="Sign out", command=app.sign_out).pack(side="right")
-        ttk.Button(header, text="My Exams", command=self.open_my_exams).pack(
-            side="right", padx=8
-        )
+        ttk.Button(header, text="My Exams", command=self.open_my_exams).pack(side="right", padx=8)
 
         self._build_scroll_area()
         self._build_exam_form()
@@ -109,9 +123,7 @@ class InstructorView(ttk.Frame):
             "<Configure>",
             lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
         )
-        self.canvas.bind(
-            "<Configure>", lambda e: self.canvas.itemconfigure(window, width=e.width)
-        )
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(window, width=e.width))
         self.bind_all("<MouseWheel>", self._wheel)  # Windows / macOS
         self.bind_all("<Button-4>", self._wheel)  # Linux
         self.bind_all("<Button-5>", self._wheel)
@@ -152,7 +164,8 @@ class InstructorView(ttk.Frame):
     # ------------------------------------------------------------ create exam
     def _build_exam_form(self):
         card = self._card("Create a New Exam")
-        start = (datetime.now() + timedelta(days=1)).replace(hour=9, minute=0)
+        # CHANGED: use Manila time for the default start (was datetime.now())
+        start = (datetime.now(LOCAL_TZ) + timedelta(days=1)).replace(hour=9, minute=0)
         defaults = {
             "term": "1",
             "year": str(start.year),
