@@ -59,10 +59,10 @@ def exam_payload(form: dict[str, str], instructor_id: str) -> dict:
         "startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "instructorId": instructor_id,
-        "status": "PENDING",
+        "status": "ACTIVE",  # visible to assigned students; the API cannot change it later
         "block": _numbers(form["block"], "Blocks"),
         "yearLevel": _numbers(form["yearLevel"], "Year levels"),
-        "specificStudentId": _numbers(form["specificStudentId"], "Student IDs"),
+        "specificStudentId": [str(n) for n in _numbers(form["specificStudentId"], "Student IDs")],
     }
 
 
