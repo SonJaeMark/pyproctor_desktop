@@ -18,7 +18,7 @@ class ApiClient:
         timeout: float = REQUEST_TIMEOUT,
     ):
         self._store = token_store or TokenStore()
-        self._refresh_lock = threading.Lock()
+        self._refresh_lock = threading.RLock()
         self._http = httpx.Client(
             base_url=base_url,
             timeout=timeout,
@@ -53,6 +53,17 @@ class ApiClient:
             pass  # always clear local state, even if the server call failed
         finally:
             self._store.clear()
+
+    def change_password(self, current_password: str, new_password: str) -> None:
+        """Any role. The server revokes every old refresh token and returns a new pair."""
+        # Hold the refresh lock so no other thread refreshes with a token being revoked.
+        with self._refresh_lock:
+            data = self._call(
+                "POST",
+                "/api/v1/auth/change-password",
+                json={"currentPassword": current_password, "newPassword": new_password},
+            )
+            self._store.replace(data["accessToken"], data["refreshToken"])
 
     def list_students(self, page: int, page_size: int) -> dict:
         """ADMIN only."""
@@ -106,10 +117,11 @@ class ApiClient:
             raise ApiError("Cannot reach the server. Check your connection.", 502) from exc
 
     def _try_refresh(self) -> bool:
-        refresh = self._store.refresh_token
-        if not refresh:
-            return False
         with self._refresh_lock:
+            # Read inside the lock: a password change may have just replaced it.
+            refresh = self._store.refresh_token
+            if not refresh:
+                return False
             resp = self._send("POST", "/api/v1/auth/refresh", False, json={"refreshToken": refresh})
         if resp.status_code != 200:
             self._store.clear()
@@ -134,4 +146,9 @@ class ApiClient:
         message = body.get("error") if isinstance(body, dict) else None
         if resp.status_code == 401 and auth:
             raise SessionExpired
-        raise ApiError(message or f"Request failed (HTTP {resp.status_code}).", resp.status_code)
+        retry_after = resp.headers.get("Retry-After", "")
+        raise ApiError(
+            message or f"Request failed (HTTP {resp.status_code}).",
+            resp.status_code,
+            int(retry_after) if retry_after.isdigit() else None,
+        )
