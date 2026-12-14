@@ -22,6 +22,7 @@ class TokenStore:
         self._access: str | None = None
         self._refresh: str | None = None
         self._loaded = False
+        self._remember = False  # True when the refresh token belongs in the vault
 
     @property
     def access_token(self) -> str | None:
@@ -34,6 +35,7 @@ class TokenStore:
                 self._loaded = True
                 try:
                     self._refresh = keyring.get_password(KEYRING_SERVICE, _KEY)
+                    self._remember = self._refresh is not None
                 except KeyringError:
                     self._refresh = None
             return self._refresh
@@ -41,11 +43,16 @@ class TokenStore:
     def save(self, access: str, refresh: str | None, remember: bool = False) -> None:
         with self._lock:
             self._access, self._refresh, self._loaded = access, refresh, True
+            self._remember = remember
             if remember and self._persist and refresh:
                 try:
                     keyring.set_password(KEYRING_SERVICE, _KEY, refresh)
                 except KeyringError:
                     pass
+
+    def replace(self, access: str, refresh: str) -> None:
+        """Swap in a new token pair, keeping the "Keep me signed in" choice."""
+        self.save(access, refresh, self._remember)
 
     def set_access(self, access: str) -> None:
         self._access = access

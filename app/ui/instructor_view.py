@@ -12,6 +12,7 @@ from app.exam_forms import (  # CHANGED: added LOCAL_TZ
 
 from . import theme
 from .async_utils import run_async
+from .change_password import ChangePasswordWindow
 from .my_exams import MyExamsWindow
 
 EXAM_FIELDS = [
@@ -103,6 +104,9 @@ class InstructorView(ttk.Frame):
         )
         ttk.Button(header, text="Sign out", command=app.sign_out).pack(side="right")
         ttk.Button(header, text="My Exams", command=self.open_my_exams).pack(side="right", padx=8)
+        ttk.Button(
+            header, text="Change password", command=lambda: ChangePasswordWindow(self, app)
+        ).pack(side="right")
 
         self._build_scroll_area()
         self._build_exam_form()
