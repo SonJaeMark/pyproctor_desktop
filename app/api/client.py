@@ -54,9 +54,13 @@ class ApiClient:
         finally:
             self._store.clear()
 
-    def lookup_students(self, codes: list) -> dict:
-        """Turn usr_ codes into student number, email and name (instructors only)."""
-        return self._call("POST", "/api/v1/auth/students/lookup", json={"codes": codes})
+    def list_students(self, page: int, page_size: int) -> dict:
+        """ADMIN only."""
+        return self._call(
+            "GET",
+            "/api/v1/auth/users",
+            params={"role": "STUDENT", "page": page, "pageSize": page_size},
+        )
 
     # ------------------------------------------------------------ exams
     def list_exams(self) -> list:
@@ -64,6 +68,10 @@ class ApiClient:
 
     def list_results(self, exam_id: str):
         return self._call("GET", f"/api/v2/exam/{exam_id}/results")
+
+    def get_attempt(self, attempt_id: str) -> dict:
+        """Saved answers for one attempt; also carries studentEmail."""
+        return self._call("GET", f"/api/v1/exam/sessions/{attempt_id}")
 
     def list_questions(self, exam_id: str):
         return self._call("GET", f"/api/v1/exam/{exam_id}/questions")

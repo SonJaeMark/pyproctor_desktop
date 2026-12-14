@@ -2,6 +2,7 @@
 import csv
 import json
 import os
+import sys
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
@@ -91,7 +92,9 @@ def student_name(result: dict) -> str:
 # One line per student:  user_code,student_number,name,email   (email is optional)
 DIRECTORY_FILE = Path(
     os.environ.get("PYPROCTOR_STUDENTS_FILE")
-    or Path(__file__).resolve().parents[2] / "student_directory.csv"
+    # The installed .exe cannot write inside its own folder, so use the home folder.
+    or (Path.home() if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2])
+    / "student_directory.csv"
 )
 DIRECTORY_HEADER = ["user_code", "student_number", "name", "email"]
 
@@ -116,8 +119,11 @@ def load_directory(path=None) -> dict:
     return found
 
 
-def remember_missing(codes, path=None) -> None:
-    """Add unknown codes to the file so only the blanks are left to fill in."""
+def remember_missing(students, path=None) -> None:
+    """Add unknown students to the file so only the names are left to fill in.
+
+    `students` is {user_code: email}; the email may be blank.
+    """
     path = Path(path or DIRECTORY_FILE)
     try:
         exists = path.exists() and path.stat().st_size > 0
@@ -129,7 +135,7 @@ def remember_missing(codes, path=None) -> None:
             with open(path, "rb") as handle:
                 handle.seek(-1, os.SEEK_END)
                 needs_newline = handle.read(1) not in (b"\n", b"\r")
-        new = [c for c in codes if c and c not in known]
+        new = {code: email for code, email in students.items() if code and code not in known}
         if not new:
             return
         with open(path, "a", newline="", encoding="utf-8") as handle:
@@ -138,8 +144,8 @@ def remember_missing(codes, path=None) -> None:
             writer = csv.writer(handle)
             if not exists:
                 writer.writerow(DIRECTORY_HEADER)
-            for code in new:
-                writer.writerow([code, "", "", ""])
+            for code, email in new.items():
+                writer.writerow([code, email.split("@", 1)[0], "", email])
     except (OSError, csv.Error, UnicodeDecodeError):
         return  # the list is a convenience; never break the window over it
 
@@ -148,22 +154,48 @@ def user_code(result: dict) -> str:
     return str(pick(result, "student_id", "studentId") or "")
 
 
-def needs_lookup(result: dict) -> bool:
-    """True when the row only has the internal usr_ code and no student number/email."""
-    has_number = pick(result, "student_number", "studentNumber", "student_email", "studentEmail")
-    return user_code(result).startswith("usr_") and not has_number
+def needs_email(result: dict) -> bool:
+    """True when the row has no email yet; the results endpoint does not send one."""
+    return bool(pick(result, "attemptId", "attempt_id")) and not student_email(result)
 
 
-def merge_student(result: dict, info: dict | None) -> dict:
-    """Add the student number, email and name that the auth service looked up."""
-    if not info:
-        return result
-    return {
-        **result,
-        "studentNumber": info.get("studentNumber"),
-        "studentEmail": info.get("email"),
-        "studentName": info.get("name"),
-    }
+def fetch_emails(client, results: list) -> tuple[dict, str]:
+    """{attemptId: studentEmail} from each attempt's detail, plus an error message.
+
+    Stops at the first server or network problem so a sleeping server is not
+    waited on once per student. SessionExpired is passed on to the caller.
+    """
+    emails = {}
+    for result in results:
+        if not needs_email(result):
+            continue
+        attempt_id = str(pick(result, "attemptId", "attempt_id"))
+        try:
+            detail = client.get_attempt(attempt_id)
+        except SessionExpired:
+            raise
+        except ApiError as exc:
+            if exc.status_code in (403, 404):
+                continue  # only this attempt is unavailable
+            return emails, exc.message
+        email = detail.get("studentEmail") if isinstance(detail, dict) else None
+        if email:
+            emails[attempt_id] = str(email).strip()
+    return emails, ""
+
+
+def merge_student(result: dict, info: dict | None, email: str = "") -> dict:
+    """Add who the student is. The server's email wins over the local list."""
+    info = info or {}
+    merged = dict(result)
+    email = email or info.get("email") or ""
+    number = email.split("@", 1)[0] if "@" in email else info.get("studentNumber")
+    for key, value in (
+        ("studentEmail", email), ("studentNumber", number), ("studentName", info.get("name"))
+    ):
+        if value:
+            merged[key] = value
+    return merged
 
 
 def student_email(result: dict) -> str:
@@ -251,50 +283,53 @@ class ScoresWindow(tk.Toplevel):
             )
 
     def _lookup_students(self, results, items):
-        """Fill in student number + name for rows that only carry a usr_ code."""
-        codes = sorted({user_code(r) for r in results if needs_lookup(r)})
-        if not codes:
+        """Fill in student number, email and name; the results only carry a usr_ code."""
+        known = load_directory()  # the local student_directory.csv (the source of names)
+        self._apply_students(results, items, known, {})
+        base = self.status.get()
+        if not any(needs_email(r) for r in results):
+            self._report_missing(results, known, {}, base, "")
             return
-        known = load_directory()  # the local student_directory.csv
-        if known:
-            self._apply_students(results, items, {"students": known})
-        remaining = [c for c in codes if c not in known]
-        if not remaining:
-            return
+        self.status.set(f"{base}   ·   Loading student emails…")
         run_async(
             self,
-            lambda: self.app.client.lookup_students(remaining),
-            lambda data: self._server_students(results, items, remaining, data),
-            lambda exc: self._lookup_failed(exc, remaining),
+            lambda: fetch_emails(self.app.client, results),
+            lambda found: self._emails_loaded(results, items, known, base, found),
+            self._failed,
         )
 
-    def _server_students(self, results, items, remaining, data):
-        self._apply_students(results, items, data)
-        students = data.get("students", {}) if isinstance(data, dict) else {}
-        missing = [c for c in remaining if c not in students]
-        if missing:
-            remember_missing(missing)
-            self.status.set(f"{self.status.get()}   ·   Fill in {DIRECTORY_FILE.name}.")
+    def _emails_loaded(self, results, items, known, base, found):
+        if base not in self.status.get():
+            return  # the table was refreshed while the lookup was running
+        emails, problem = found
+        self._apply_students(results, items, known, emails)
+        self._report_missing(results, known, emails, base, problem)
 
-    def _apply_students(self, results, items, data):
-        students = data.get("students", {}) if isinstance(data, dict) else {}
+    def _apply_students(self, results, items, known, emails):
         for result, item in zip(results, items):
-            info = students.get(user_code(result))
-            if not info:
-                continue
+            email = emails.get(str(pick(result, "attemptId", "attempt_id")), "")
+            row = merge_student(result, known.get(user_code(result)), email)
             try:
-                self.table.item(item, values=result_row(merge_student(result, info)))
+                self.table.item(item, values=result_row(row))
             except tk.TclError:
                 return  # the table was refreshed while the lookup was running
 
-    def _lookup_failed(self, exc, remaining=()):
-        if isinstance(exc, SessionExpired):
-            self.app.show_login(exc.message)
-            return
-        remember_missing(list(remaining))
-        self.status.set(
-            f"{self.status.get()}   ·   Student names unavailable. Fill in {DIRECTORY_FILE.name}."
-        )
+    def _report_missing(self, results, known, emails, base, problem):
+        missing = {}
+        for result in results:
+            code = user_code(result)
+            if student_name(result) or (known.get(code) or {}).get("name"):
+                continue
+            if code.startswith("usr_"):
+                email = emails.get(str(pick(result, "attemptId", "attempt_id")), "")
+                missing[code] = email or student_email(result)
+        notes = [base]
+        if problem:
+            notes.append(f"Some emails did not load ({problem}). Press Refresh.")
+        if missing:
+            remember_missing(missing)
+            notes.append(f"{len(missing)} without a name: add it in {DIRECTORY_FILE.name}.")
+        self.status.set("   ·   ".join(notes))
 
     def _failed(self, exc):
         if isinstance(exc, SessionExpired):
