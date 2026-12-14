@@ -5,6 +5,7 @@ from app.api.errors import ApiError, SessionExpired
 from app.student_names import download_names
 
 from .async_utils import run_async
+from .change_password import ChangePasswordWindow
 from .scores import DIRECTORY_FILE
 
 
@@ -19,6 +20,9 @@ class AdminView(ttk.Frame):
             side="left"
         )
         ttk.Button(header, text="Sign out", command=app.sign_out).pack(side="right")
+        ttk.Button(
+            header, text="Change password", command=lambda: ChangePasswordWindow(self, app)
+        ).pack(side="right", padx=8)
 
         body = ttk.Frame(self)
         body.pack(expand=True)
